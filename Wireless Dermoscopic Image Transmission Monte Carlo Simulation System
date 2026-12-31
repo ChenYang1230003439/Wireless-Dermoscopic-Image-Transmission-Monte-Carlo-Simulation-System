@@ -1,0 +1,159 @@
+I0 = imread('pifu4.jpg');
+if size(I0, 3) == 1
+    I0 = repmat(I0, 1, 1, 3);
+end
+I_orig = imresize(I0, [224 224]); 
+[H, W, C] = size(I_orig);
+
+I_ref_clean = remove_hair_module(im2single(I_orig));
+I_ref_uint8 = im2uint8(I_ref_clean);
+
+pixels_col = I_orig(:);
+bits_mat = bitget(repmat(pixels_col, 1, 8), repmat(8:-1:1, numel(pixels_col), 1));
+tx_bits = double(reshape(bits_mat', [], 1));
+num_bits = length(tx_bits);
+
+bits_reshaped = reshape(tx_bits, 2, [])';
+I_ch = 1 - 2 * bits_reshaped(:, 1);
+Q_ch = 1 - 2 * bits_reshaped(:, 2);
+tx_symbols = (I_ch + 1j * Q_ch) / sqrt(2); 
+
+SNR_dB_list = 0:2:12;           
+num_SNR = length(SNR_dB_list);
+MC_trials = 5;                  
+
+BER_sim  = zeros(1, num_SNR);
+BER_theo = zeros(1, num_SNR);
+PSNR_raw = zeros(1, num_SNR);
+PSNR_enh = zeros(1, num_SNR);
+SSIM_raw = zeros(1, num_SNR);
+SSIM_enh = zeros(1, num_SNR);
+
+vis_SNRs = [2, 6, 10]; 
+vis_imgs_raw = cell(1, 3);
+vis_imgs_enh = cell(1, 3);
+weights = (2 .^ (7:-1:0))';
+
+fprintf('Monte Carlo simulation starts (bits per frame: %d bits)...\n', num_bits);
+
+for idx = 1:num_SNR
+    snr_db = SNR_dB_list(idx);
+    snr_linear = 10^(snr_db / 10);
+    noise_var = 1 / (2 * snr_linear); 
+    
+    total_err_bits = 0;
+    total_sim_bits = 0;
+    
+    for mc = 1:MC_trials
+        noise = sqrt(noise_var) * (randn(size(tx_symbols)) + 1j * randn(size(tx_symbols)));
+        rx_symbols = tx_symbols + noise;
+        
+        rx_bits_mat = zeros(size(bits_reshaped));
+        rx_bits_mat(:, 1) = real(rx_symbols) < 0;
+        rx_bits_mat(:, 2) = imag(rx_symbols) < 0;
+        rx_bits = reshape(rx_bits_mat', [], 1);
+        
+        total_err_bits = total_err_bits + sum(tx_bits ~= rx_bits);
+        total_sim_bits = total_sim_bits + num_bits;
+    end
+    
+    BER_sim(idx)  = total_err_bits / total_sim_bits;
+    BER_theo(idx) = 0.5 * erfc(sqrt(snr_linear / 2));
+    
+    rx_bits_8 = reshape(rx_bits, 8, [])';
+    rx_pixels = rx_bits_8 * weights;
+    I_rx_raw = reshape(uint8(rx_pixels), [H, W, C]);
+    
+    PSNR_raw(idx) = psnr(I_rx_raw, I_ref_uint8);
+    SSIM_raw(idx) = ssim(I_rx_raw, I_ref_uint8);
+    
+    I_rx_enh_single = remove_hair_module(im2single(I_rx_raw));
+    I_rx_enh = im2uint8(I_rx_enh_single);
+    PSNR_enh(idx) = psnr(I_rx_enh, I_ref_uint8);
+    SSIM_enh(idx) = ssim(I_rx_enh, I_ref_uint8);
+    
+    for v = 1:3
+        if snr_db == vis_SNRs(v)
+            vis_imgs_raw{v} = I_rx_raw;
+            vis_imgs_enh{v} = I_rx_enh;
+        end
+    end
+    
+    fprintf('SNR=%2ddB | BER=%.2e | PSNR: %.2f->%.2fdB | SSIM: %.4f->%.4f\n', ...
+            snr_db, BER_sim(idx), PSNR_raw(idx), PSNR_enh(idx), SSIM_raw(idx), SSIM_enh(idx));
+end
+
+figure('Name', '1. BER-SNR Performance Curve');
+semilogy(SNR_dB_list, BER_theo, 'k--', 'LineWidth', 1.8); hold on;
+semilogy(SNR_dB_list, BER_sim, 'ro-', 'LineWidth', 1.5, 'MarkerSize', 7);
+grid on;
+xlabel('SNR (dB)');
+ylabel('Bit Error Rate (BER)');
+title('Monte Carlo BER Curve for QPSK Wireless Image Transmission');
+legend('Theoretical BER', 'Simulated BER (Monte Carlo)', 'Location', 'southwest');
+
+figure('Name', '2. PSNR & SSIM Comparison Curves', 'Position', [150, 150, 1100, 450]);
+
+subplot(1, 2, 1);
+plot(SNR_dB_list, PSNR_raw, 'b^-', 'LineWidth', 1.5, 'MarkerSize', 7); hold on;
+plot(SNR_dB_list, PSNR_enh, 'gs-', 'LineWidth', 1.8, 'MarkerSize', 7);
+grid on;
+xlabel('SNR (dB)');
+ylabel('PSNR (dB)');
+title('(a) PSNR with and without Hair Removal');
+legend('Without Hair Removal', 'With Hair Removal Post-processing', 'Location', 'southeast');
+
+subplot(1, 2, 2);
+plot(SNR_dB_list, SSIM_raw, 'b^-', 'LineWidth', 1.5, 'MarkerSize', 7); hold on;
+plot(SNR_dB_list, SSIM_enh, 'gs-', 'LineWidth', 1.8, 'MarkerSize', 7);
+grid on;
+xlabel('SNR (dB)');
+ylabel('SSIM');
+title('(b) SSIM with and without Hair Removal');
+legend('Without Hair Removal', 'With Hair Removal Post-processing', 'Location', 'southeast');
+
+figure('Name', '3. Visual Comparison: Original vs Noisy vs Repaired', 'Position', [100, 80, 1200, 560]);
+
+subplot(2, 4, 1);
+imshow(I_orig);
+title('Original Dermoscopy Image (with hair)');
+
+subplot(2, 4, 5);
+imshow(I_ref_uint8);
+title('Clean Reference Image (Ground Truth)');
+
+for v = 1:3
+    subplot(2, 4, v + 1);
+    imshow(vis_imgs_raw{v});
+    title(sprintf('Noisy Received Image, SNR=%ddB', vis_SNRs(v)));
+    
+    subplot(2, 4, v + 5);
+    imshow(vis_imgs_enh{v});
+    title(sprintf('Repaired Image, SNR=%ddB', vis_SNRs(v)));
+end
+
+function I_clean = remove_hair_module(I)
+    Ig = rgb2gray(I);
+    se = strel('disk', 8);
+    BH = imbothat(Ig, se);
+    BH = mat2gray(BH);
+    
+    T = graythresh(BH);
+    mask0 = BH > (T * 0.95);
+    
+    mask1 = bwmorph(mask0, 'thin', 1);
+    mask1 = bwareaopen(mask1, 20);
+    mask = imdilate(mask1, strel('disk', 1));
+    
+    I_clean = I;
+    try
+        I_clean = inpaintCoherent(I, mask, 30);
+    catch
+        try
+            I_clean = inpaintExemplar(I, mask);
+        catch
+            I_clean = roifill(I, mask);
+        end
+    end
+    I_clean = min(max(I_clean, 0), 1);
+end
